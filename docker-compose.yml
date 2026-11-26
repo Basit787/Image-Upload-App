@@ -1,0 +1,91 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: image-gallery-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Queue backend for BullMQ jobs (the 30-day bin purge).
+  redis:
+    image: redis:8-alpine
+    container_name: image-gallery-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Local S3 (and other AWS services) emulator; the image ships its own healthcheck.
+  floci:
+    image: floci/floci:2.5.0
+    container_name: image-gallery-s3
+    environment:
+      FLOCI_HOSTNAME: floci
+      FLOCI_STORAGE_MODE: hybrid
+    ports:
+      - "${S3_PORT:-4566}:4566"
+    volumes:
+      - floci_data:/app/data
+
+  # One-off: applies server/src/db/migrations before the app starts.
+  migrate:
+    build:
+      context: .
+      target: server-build
+    command: ["pnpm", "db:migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      target: runtime
+    container_name: image-gallery-app
+    env_file: .env
+    environment:
+      PORT: 3000
+      BETTER_AUTH_URL: http://localhost:${APP_PORT:-3000}
+      CLIENT_ORIGINS: http://localhost:${APP_PORT:-3000}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
+      AWS_BUCKET: ${AWS_BUCKET:-image-gallery}
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      # The server talks to Floci on the compose network; browsers open presigned URLs via the host port.
+      S3_ENDPOINT: http://floci:4566
+      S3_PUBLIC_ENDPOINT: http://localhost:${S3_PORT:-4566}
+      REDIS_URL: redis://redis:6379
+      BIN_PURGE_CRON: ${BIN_PURGE_CRON:-0 * * * *}
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      floci:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  floci_data:
+  redis_data:

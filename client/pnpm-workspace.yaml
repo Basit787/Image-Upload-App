@@ -1,0 +1,10 @@
+allowBuilds:
+  esbuild: true
+  lightningcss: true
+packages:
+  - .
+# The router toolchain hoists zod 4; this links the resolver to the app's zod 3.
+packageExtensions:
+  '@hookform/resolvers':
+    peerDependencies:
+      zod: '*'
